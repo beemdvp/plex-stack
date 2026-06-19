@@ -17,7 +17,7 @@ x-common-keys-media: &common-keys-media
     - plex_bridge
   security_opt:
     - no-new-privileges:true
-  restart: "no"
+  restart: unless-stopped
 
 
 #################################### NETWORKS ####################################
@@ -77,6 +77,7 @@ services:
     volumes:
       - ${DATADIR}/radarr/config:/config
       - ${MOVIES_FOLDER}:/media/Movies
+      - ${DOWNLOADS_FOLDER}:/downloads
     ports:
       - ${RADARR_PORT}:7878
 
@@ -93,6 +94,7 @@ services:
     volumes:
       - ${DATADIR}/radarr_4k/config:/config
       - ${MOVIES_4K_FOLDER}:/media/Movies_4K
+      - ${DOWNLOADS_FOLDER}:/downloads
     ports:
       - ${RADARR_4K_PORT}:7878
 
@@ -102,8 +104,12 @@ services:
     <<: *common-keys-media # See EXTENSION FIELDS at the top
     image: lscr.io/linuxserver/plex:latest
     container_name: plex
+    group_add:
+      - "${RENDER_GROUP_ID:-105}"
+      - "video"
     devices:
-      - /dev/dri:/dev/dri
+      - "/dev/kfd"
+      - "/dev/dri"
     environment:
       - TZ=$TZ
       - PUID=$PUID
@@ -116,6 +122,7 @@ services:
       - ${MOVIES_4K_FOLDER}:/media/Movies_4K
       - ${TV_FOLDER}:/media/TV
       - ${TV_4K_FOLDER}:/media/TV_4K
+      - ${YOUTUBE_FOLDER}:/media/YouTube
     ports:
       - ${PLEX_PORT}:32400
 
@@ -137,12 +144,13 @@ services:
     ports:
       - ${QBITTORRENT_PORT}:8080
 
-#------------- OVERSEERR ----------------#
+#------------- SEERR ----------------#
 
-  overseerr:
+  seerr:
     <<: *common-keys-media # See EXTENSION FIELDS at the top
-    image: sctx/overseerr:latest
-    container_name: overseerr
+    image: ghcr.io/seerr-team/seerr:latest
+    init: true
+    container_name: seerr
     environment:
       - TZ=$TZ
       - PUID=$PUID
@@ -151,6 +159,7 @@ services:
       - ${OVERSEERR_PORT}:5055
     volumes:
       - ${DATADIR}/overseerr/config:/app/config
+    restart: unless-stopped
 
 #-------------- TAUTULLI ----------------#
 
@@ -253,3 +262,64 @@ services:
       - ${DATADIR}/portainer/config:/data
     ports:
       - ${PORTAINER_PORT}:9000
+
+#---------------- YOUTARR -----------------#
+
+  youtarr-db:
+    image: mariadb:10.3
+    container_name: youtarr-db
+    restart: unless-stopped
+    networks:
+      - plex_bridge
+    environment:
+      MYSQL_ROOT_PASSWORD: ${YOUTARR_DB_ROOT_PASSWORD:-123qweasd}
+      MYSQL_DATABASE: ${YOUTARR_DB_NAME:-youtarr}
+      MYSQL_TCP_PORT: ${YOUTARR_DB_PORT:-3321}
+      MYSQL_CHARSET: utf8mb4
+      MYSQL_COLLATION: utf8mb4_unicode_ci
+    volumes:
+      - ${DATADIR}/youtarr/database:/var/lib/mysql
+    command: --port=${YOUTARR_DB_PORT:-3321} --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb-file-per-table=1 --innodb-large-prefix=ON
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-P", "${YOUTARR_DB_PORT:-3321}", "-u", "${YOUTARR_DB_USER:-root}", "-p${YOUTARR_DB_PASSWORD:-123qweasd}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  youtarr:
+    image: ${YOUTARR_IMAGE:-dialmaster/youtarr:latest}
+    container_name: youtarr
+    restart: unless-stopped
+    user: "${YOUTARR_UID:-0}:${YOUTARR_GID:-0}"
+    depends_on:
+      youtarr-db:
+        condition: service_healthy
+    networks:
+      - plex_bridge
+    environment:
+      TZ: ${TZ:-UTC}
+      DB_HOST: youtarr-db
+      DB_PORT: ${YOUTARR_DB_PORT:-3321}
+      DB_USER: ${YOUTARR_DB_USER:-root}
+      DB_PASSWORD: ${YOUTARR_DB_PASSWORD:-123qweasd}
+      DB_NAME: ${YOUTARR_DB_NAME:-youtarr}
+      AUTH_ENABLED: ${YOUTARR_AUTH_ENABLED:-true}
+      AUTH_PRESET_USERNAME: ${YOUTARR_AUTH_USERNAME:-}
+      AUTH_PRESET_PASSWORD: ${YOUTARR_AUTH_PASSWORD:-}
+      TRUST_PROXY: ${YOUTARR_TRUST_PROXY:-}
+      LOG_LEVEL: ${YOUTARR_LOG_LEVEL:-info}
+      YOUTUBE_OUTPUT_DIR: ${YOUTUBE_FOLDER}
+    ports:
+      - "${YOUTARR_PORT:-3087}:3011"
+    volumes:
+      - ${YOUTUBE_FOLDER}:/usr/src/app/data
+      - ${DATADIR}/youtarr/images:/app/server/images
+      - ${DATADIR}/youtarr/config:/app/config
+      - ${DATADIR}/youtarr/jobs:/app/jobs
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "--output", "/dev/null", "http://localhost:3011/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
